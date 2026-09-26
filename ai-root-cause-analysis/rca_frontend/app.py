@@ -1,331 +1,285 @@
+﻿"""
+AI-Powered Root Cause Analysis — Streamlit Frontend
+Multi-step wizard: Repository → Bug Description → Analysis Progress → Results
 """
-Streamlit Web Application for AI-Powered Root Cause Analysis (IBM Bob 2.0).
-Interactive dashboard showcasing repository upload, dependency graph visualization,
-error flow tracing, automated fix synthesis, test generation, and sandbox verification.
-"""
-
 import os
 import sys
 import time
-from pathlib import Path
+
+import requests
 import streamlit as st
 
-BASE_DIR = Path(__file__).parent.parent.resolve()
-if str(BASE_DIR) not in sys.path:
-    sys.path.insert(0, str(BASE_DIR))
-
-from rca_engine.ast_analyzer import CodebaseScanner
-from rca_engine.bob_agent import BobAgentCoordinator
-from rca_engine.verification_engine import VerificationEngine
-from rca_engine.report_generator import RCAReportGenerator
-
+# ---------------------------------------------------------------------------
+# Page config
+# ---------------------------------------------------------------------------
 st.set_page_config(
-    page_title="AI-Powered Root Cause Analysis | IBM Bob 2.0",
+    page_title="AI-Powered Root Cause Analysis",
     page_icon="🔍",
     layout="wide",
-    initial_sidebar_state="expanded"
+    initial_sidebar_state="collapsed",
 )
 
-st.markdown("""
-<style>
-    .main-title {
-        font-size: 2.2rem;
-        font-weight: 700;
-        color: #0F62FE;
-        margin-bottom: 0.2rem;
-    }
-    .sub-title {
-        font-size: 1.05rem;
-        color: #525252;
-        margin-bottom: 1.5rem;
-    }
-    .metric-card {
-        background-color: #F4F7FB;
-        border-left: 5px solid #0F62FE;
-        padding: 15px;
-        border-radius: 6px;
-        margin-bottom: 15px;
-    }
-    .culprit-card {
-        background-color: #FFF1F1;
-        border-left: 5px solid #DA1E28;
-        padding: 15px;
-        border-radius: 6px;
-        margin-bottom: 15px;
-    }
-    .success-card {
-        background-color: #DEFBE6;
-        border-left: 5px solid #24A148;
-        padding: 15px;
-        border-radius: 6px;
-        margin-bottom: 15px;
-    }
-</style>
-""", unsafe_allow_html=True)
-
-st.markdown('<div class="main-title">🔍 AI-Powered Root Cause Analysis for Complex Codebases</div>', unsafe_allow_html=True)
-st.markdown('<div class="sub-title">Powered by <b>IBM Bob 2.0 Autonomous Agent Architecture</b> | AST Call Graphs | Automated Remediation & Sandboxed Verification</div>', unsafe_allow_html=True)
-
-st.sidebar.image("https://upload.wikimedia.org/wikipedia/commons/5/51/IBM_logo.svg", width=120)
-st.sidebar.title("Configuration & Demo")
-
-scenario = st.sidebar.selectbox(
-    "Select Preloaded Scenario:",
-    [
-        "🛒 E-Commerce Checkout: Invalid Discount & Negative Subtotal",
-        "📂 Custom Local Repository Path"
-    ]
+BACKEND_URL = "http://localhost:8000"
+DEFAULT_REPO = os.path.abspath(
+    os.path.join(os.path.dirname(__file__), "..", "sample_targets", "ecommerce_checkout")
+)
+DEFAULT_BUG = (
+    "Invalid discount value during checkout — a ValueError is thrown in the tax "
+    "calculation service when stacked promotions (coupon + voucher) are applied to a "
+    "small cart. The error message is: 'Taxable subtotal cannot be negative'."
 )
 
-if "E-Commerce" in scenario:
-    default_repo = str(BASE_DIR / "sample_targets" / "ecommerce_checkout")
-    default_bug = "Customers checking out with stacked discounts (e.g., 20% coupon + $50 loyalty voucher) experience checkout failure with an invalid negative subtotal. Downstream tax calculation service crashes with ValueError."
-    default_stack = (
-        "Traceback (most recent call last):\n"
-        '  File "checkout.py", line 40, in process_checkout\n'
-        "    tax_amount = calculate_sales_tax(taxable_subtotal)\n"
-        '  File "tax.py", line 13, in calculate_sales_tax\n'
-        "    raise ValueError(f'Taxable subtotal cannot be negative: received ${taxable_amount:.2f}')\n"
-        "ValueError: Taxable subtotal cannot be negative: received $-2.00. Ensure upstream discount calculations do not exceed order total."
+# ---------------------------------------------------------------------------
+# Session state init
+# ---------------------------------------------------------------------------
+if "step" not in st.session_state:
+    st.session_state.step = 1
+if "repo_path" not in st.session_state:
+    st.session_state.repo_path = DEFAULT_REPO
+if "bug_description" not in st.session_state:
+    st.session_state.bug_description = DEFAULT_BUG
+if "result" not in st.session_state:
+    st.session_state.result = None
+
+# ---------------------------------------------------------------------------
+# Header
+# ---------------------------------------------------------------------------
+st.title("🔍 AI-Powered Root Cause Analysis")
+st.caption("Powered by IBM Bob 2.0 + GPT-4o · Hackathon Demo")
+
+# Progress bar
+step_labels = ["1 · Repository", "2 · Bug Description", "3 · Analysis", "4 · Results"]
+cols = st.columns(4)
+for i, (col, label) in enumerate(zip(cols, step_labels)):
+    if i + 1 == st.session_state.step:
+        col.markdown(f"**🟦 {label}**")
+    elif i + 1 < st.session_state.step:
+        col.markdown(f"✅ {label}")
+    else:
+        col.markdown(f"⬜ {label}")
+
+st.divider()
+
+# ---------------------------------------------------------------------------
+# Step 1 — Repository Selection
+# ---------------------------------------------------------------------------
+if st.session_state.step == 1:
+    st.subheader("Step 1: Select Repository")
+    st.markdown(
+        "Enter the path to the Python codebase you want to analyze. "
+        "The sample e-commerce checkout repository is pre-filled."
     )
-    default_test_cmd = "python -m pytest test_checkout.py"
-    default_file_rel = "discount.py"
-else:
-    default_repo = str(BASE_DIR)
-    default_bug = ""
-    default_stack = ""
-    default_test_cmd = "pytest"
-    default_file_rel = ""
-
-st.sidebar.markdown("---")
-st.sidebar.markdown("### 🤖 IBM Bob 2.0 Agent Status")
-st.sidebar.success("Mode: Autonomous Agent (Parallel Subagents)")
-st.sidebar.info("AST Analyzer: Multi-language (Python, TS, JS)")
-st.sidebar.info("Sandbox Engine: Active (Subprocess Isolated)")
-
-tab1, tab2, tab3, tab4, tab5 = st.tabs([
-    "📋 1. Bug Intake & Scan",
-    "🗺️ 2. Architectural Dependency Graph",
-    "🎯 3. Root Cause Localization",
-    "🛠️ 4. Patch & Sandbox Verification",
-    "📑 5. Executive RCA Report"
-])
-
-if "rca_result" not in st.session_state:
-    st.session_state.rca_result = None
-if "verification_result" not in st.session_state:
-    st.session_state.verification_result = None
-if "repo_analyses" not in st.session_state:
-    st.session_state.repo_analyses = None
-
-with tab1:
-    st.markdown("### Step 1: Ingest Repository and Report Bug")
-    col1, col2 = st.columns([1, 1])
-    
-    with col1:
-        repo_path_input = st.text_input("Repository Path:", value=default_repo)
-        bug_report_input = st.text_area("Bug Description / Issue Report:", value=default_bug, height=120)
-        
-    with col2:
-        stack_trace_input = st.text_area("Stack Trace / Error Log (Optional):", value=default_stack, height=185)
-
-    col_btn1, col_btn2 = st.columns([1, 4])
-    with col_btn1:
-        run_analysis = st.button("🚀 Run IBM Bob RCA", type="primary", use_container_width=True)
-
-    if run_analysis:
-        progress_bar = st.progress(0, text="Initializing IBM Bob 2.0 Coordinator...")
-        target_path = Path(repo_path_input)
-        
-        if not target_path.exists():
-            st.error(f"Target repository path does not exist: {target_path}")
+    repo_path = st.text_input(
+        "Repository Path",
+        value=st.session_state.repo_path,
+        placeholder="/absolute/path/to/your/project",
+    )
+    if st.button("Next →", type="primary"):
+        if not os.path.isdir(repo_path):
+            st.error(f"Directory not found: `{repo_path}`")
         else:
-            time.sleep(0.3)
-            progress_bar.progress(25, text="⚡ Subagent 1: DependencyTracer analyzing AST & Call Graphs...")
-            scanner = CodebaseScanner(target_path)
-            analyses = scanner.scan()
-            st.session_state.repo_analyses = analyses
-            
-            time.sleep(0.4)
-            progress_bar.progress(50, text="🔎 Subagent 2: ErrorFlowAnalyzer pinpointing root cause...")
-            coordinator = BobAgentCoordinator(str(BASE_DIR))
-            coordinator.initialize_with_analyses(analyses)
-            
-            time.sleep(0.4)
-            progress_bar.progress(75, text="🛠️ Subagents 3 & 4: FixGenerator & TestGenerator synthesizing patches...")
-            rca_res = coordinator.run_full_rca(bug_report_input, stack_trace_input)
-            st.session_state.rca_result = rca_res
-            
-            progress_bar.progress(100, text="✅ Investigation Complete! Root Cause Pinpointed.")
-            st.success(f"Analysis completed in {rca_res['total_duration_seconds']}s across {len(analyses)} repository files!")
+            st.session_state.repo_path = repo_path
+            st.session_state.step = 2
+            st.rerun()
 
-    if st.session_state.repo_analyses:
-        st.markdown("#### Scanned Repository Files")
-        file_metrics = [
-            {"File": k, "Language": v.language, "Lines": v.line_count, "Symbols": len(v.symbols)}
-            for k, v in st.session_state.repo_analyses.items()
-        ]
-        st.dataframe(file_metrics, use_container_width=True)
+# ---------------------------------------------------------------------------
+# Step 2 — Bug Description
+# ---------------------------------------------------------------------------
+elif st.session_state.step == 2:
+    st.subheader("Step 2: Describe the Bug")
+    st.markdown(
+        "Describe the symptom you observed. The more specific, the better the analysis."
+    )
+    bug_description = st.text_area(
+        "Bug Description",
+        value=st.session_state.bug_description,
+        height=150,
+    )
+    col1, col2 = st.columns([1, 5])
+    with col1:
+        if st.button("← Back"):
+            st.session_state.step = 1
+            st.rerun()
+    with col2:
+        if st.button("Analyze →", type="primary"):
+            if not bug_description.strip():
+                st.error("Please provide a bug description.")
+            else:
+                st.session_state.bug_description = bug_description
+                st.session_state.step = 3
+                st.rerun()
 
+# ---------------------------------------------------------------------------
+# Step 3 — Analysis Progress
+# ---------------------------------------------------------------------------
+elif st.session_state.step == 3:
+    st.subheader("Step 3: Running AI Analysis…")
 
-with tab2:
-    st.markdown("### Step 2: Multi-File Architectural Dependency Graph")
-    if st.session_state.rca_result:
-        mermaid_code = st.session_state.rca_result["mermaid_graph"]
-        st.markdown("Visualizing call chains and import relations extracted via AST parsing:")
-        st.markdown(f"```mermaid\n{mermaid_code}\n```")
+    pipeline_stages = [
+        ("🔬", "AST Analysis", "Parsing Python files and extracting symbols"),
+        ("🕸️", "Dependency Graph", "Building import and call edges"),
+        ("🤖", "ErrorFlowAnalyzer", "Identifying root cause with GPT-4o"),
+        ("🔧", "FixGenerator", "Generating minimal patch"),
+        ("✅", "Verification", "Running pytest before and after fix"),
+        ("🧪", "TestGenerator", "Synthesising regression test suite"),
+        ("📄", "Report Assembly", "Compiling the final RCA report"),
+    ]
 
-        with st.expander("Show Trace Details"):
-            st.json(st.session_state.rca_result["trace_data"])
-    else:
-        st.info("Run the Root Cause Analysis in Tab 1 to generate the dependency graph.")
+    progress_bar = st.progress(0)
+    status_container = st.empty()
 
+    # Animate stages while waiting for the real request
+    for i, (icon, stage, detail) in enumerate(pipeline_stages):
+        status_container.markdown(f"**{icon} {stage}** — _{detail}_")
+        progress_bar.progress((i + 1) / (len(pipeline_stages) + 1))
+        time.sleep(0.4)
 
-with tab3:
-    st.markdown("### Step 3: Root Cause Localization & Diagnosis")
-    if st.session_state.rca_result:
-        analysis = st.session_state.rca_result["analysis"]
-        
-        col_c1, col_c2, col_c3 = st.columns(3)
-        col_c1.metric("Culprit Component", f"{analysis['culprit_symbol']}()")
-        col_c2.metric("Culprit File & Line", f"{Path(analysis['culprit_file']).name}:{analysis['line_number']}")
-        col_c3.metric("Bob Confidence Score", f"{int(analysis['confidence_score'] * 100)}%")
+    status_container.markdown("**⏳ Calling AI backend…**")
 
-        st.markdown(f"""
-        <div class="culprit-card">
-            <h4>🚨 True Root Cause Identified</h4>
-            <p><b>Target File:</b> <code>{analysis['culprit_file']}</code> (Line {analysis['line_number']})</p>
-            <p>{analysis['root_cause_explanation']}</p>
-        </div>
-        """, unsafe_allow_html=True)
+    with st.spinner("Waiting for analysis to complete (this may take 30–90 seconds)…"):
+        try:
+            response = requests.post(
+                f"{BACKEND_URL}/analyze",
+                json={
+                    "repo_path": st.session_state.repo_path,
+                    "bug_description": st.session_state.bug_description,
+                },
+                timeout=180,
+            )
+            if response.status_code == 200:
+                st.session_state.result = response.json()
+                progress_bar.progress(1.0)
+                status_container.success("✅ Analysis complete!")
+                time.sleep(0.8)
+                st.session_state.step = 4
+                st.rerun()
+            else:
+                detail = response.json().get("detail", response.text)
+                st.error(f"Backend error {response.status_code}: {detail}")
+                if st.button("← Back"):
+                    st.session_state.step = 2
+                    st.rerun()
+        except requests.exceptions.ConnectionError:
+            st.error(
+                "Cannot connect to the backend. "
+                "Make sure it is running with `python run_backend.py`."
+            )
+            if st.button("← Back"):
+                st.session_state.step = 2
+                st.rerun()
+        except requests.exceptions.Timeout:
+            st.error("Request timed out. The analysis took too long. Try again.")
+            if st.button("← Back"):
+                st.session_state.step = 2
+                st.rerun()
 
-        col_sym, col_flow = st.columns([1, 1])
-        with col_sym:
-            st.markdown("#### ⚡ Symptom Observed (Downstream Failure)")
-            st.warning(analysis["error_symptom"])
-            st.markdown("Notice that the failure manifested downstream, while the root cause was upstream in business calculations.")
+# ---------------------------------------------------------------------------
+# Step 4 — Results
+# ---------------------------------------------------------------------------
+elif st.session_state.step == 4 and st.session_state.result:
+    r = st.session_state.result
+    st.subheader("Step 4: Root Cause Analysis Results")
 
-        with col_flow:
-            st.markdown("#### 🔗 Fault Propagation Chain")
-            for idx, step in enumerate(analysis["fault_chain"], 1):
-                st.markdown(f"**{idx}.** {step}")
+    tabs = st.tabs([
+        "📋 Executive Summary",
+        "🕸️ Dependency Graph",
+        "🔧 Proposed Fix",
+        "✅ Test Results",
+        "📄 Full Report",
+    ])
 
-        with st.expander("IBM Bob 2.0 Subagent Execution Logs"):
-            st.dataframe(st.session_state.rca_result["session_logs"], use_container_width=True)
-    else:
-        st.info("Please trigger analysis from Tab 1.")
+    # ---- Tab 1: Executive Summary ----
+    with tabs[0]:
+        col1, col2, col3 = st.columns(3)
+        col1.metric("Culprit File", r["culprit_file"])
+        col2.metric("Culprit Symbol", r["culprit_symbol"])
+        col3.metric("Confidence", f"{r['confidence_score']}%")
 
+        st.markdown("### Root Cause")
+        st.info(r["root_cause_explanation"])
 
-with tab4:
-    st.markdown("### Step 4: Remediation Patch & Live Sandboxed Verification")
-    if st.session_state.rca_result:
-        patch = st.session_state.rca_result["patch"]
-        
-        st.markdown("#### 🛠️ Proposed Non-Breaking Code Patch")
-        st.markdown(f"**Target:** `{patch['file_path']}`")
-        st.code(patch["unified_diff"], language="diff")
-        
-        st.info(f"**Fix Rationale:** {patch['explanation']}")
+        st.markdown("### Fault Propagation Steps")
+        for i, step in enumerate(r.get("propagation_steps", []), 1):
+            st.markdown(f"**{i}.** {step}")
 
-        st.markdown("---")
-        st.markdown("#### 🧪 Automated Verification Sandbox")
-        st.markdown("IBM Bob runs the test suite against the unpatched codebase (confirming failure) and then against the patched codebase (confirming 100% pass).")
+        st.markdown(f"**Symptom Class:** `{r.get('symptom_class', 'N/A')}`")
+        st.markdown(f"**Session ID:** `{r['session_id']}` · Total duration: **{r['duration_seconds']}s**")
 
-        test_cmd = st.text_input("Verification Test Command:", value=default_test_cmd)
-        
-        if st.button("▶️ Execute Sandboxed Verification", type="primary"):
-            with st.spinner("Executing sandboxed test suite across both states..."):
-                target_path = Path(repo_path_input)
-                verifier = VerificationEngine(target_path)
-                
-                culprit_file_path = (target_path / patch["file_path"]).resolve()
-                if not culprit_file_path.exists():
-                    culprit_file_path = (BASE_DIR / patch["file_path"]).resolve()
+    # ---- Tab 2: Dependency Graph ----
+    with tabs[1]:
+        st.markdown("The Mermaid flowchart below shows the dependency graph. "
+                    "The culprit file is highlighted in red.")
+        # Extract mermaid from the report markdown
+        report = r.get("report_markdown", "")
+        mermaid_start = report.find("```mermaid")
+        mermaid_end = report.find("```", mermaid_start + 10)
+        if mermaid_start != -1 and mermaid_end != -1:
+            mermaid_code = report[mermaid_start:mermaid_end + 3]
+            # Render via mermaid.js CDN
+            html = f"""
+<div class="mermaid">
+{mermaid_code[10:-3].strip()}
+</div>
+<script src="https://cdn.jsdelivr.net/npm/mermaid/dist/mermaid.min.js"></script>
+<script>mermaid.initialize({{startOnLoad:true, theme:'default'}});</script>
+"""
+            st.components.v1.html(html, height=600, scrolling=True)
+        else:
+            st.info("Dependency graph not available in report.")
 
-                original_text = culprit_file_path.read_text(encoding="utf-8")
-                fixed_text = original_text.replace(
-                    patch["original_code_snippet"],
-                    patch["fixed_code_snippet"]
-                )
+    # ---- Tab 3: Proposed Fix ----
+    with tabs[2]:
+        st.markdown("### Unified Diff")
+        diff = r.get("diff_patch", "No diff available")
+        st.code(diff, language="diff")
 
-                v_res = verifier.verify_patch(
-                    target_file_rel=patch["file_path"],
-                    fixed_code=fixed_text,
-                    test_command=test_cmd
-                )
-                st.session_state.verification_result = {
-                    "status": v_res.status,
-                    "duration_total": v_res.duration_total,
-                    "file_modified": v_res.file_modified,
-                    "pre_patch": {
-                        "passed": v_res.pre_patch.passed,
-                        "exit_code": v_res.pre_patch.exit_code,
-                        "stdout": v_res.pre_patch.stdout,
-                        "stderr": v_res.pre_patch.stderr,
-                        "duration_seconds": v_res.pre_patch.duration_seconds
-                    },
-                    "post_patch": {
-                        "passed": v_res.post_patch.passed,
-                        "exit_code": v_res.post_patch.exit_code,
-                        "stdout": v_res.post_patch.stdout,
-                        "stderr": v_res.post_patch.stderr,
-                        "duration_seconds": v_res.post_patch.duration_seconds
-                    }
-                }
+        st.markdown("### Fix Rationale")
+        st.success(r.get("fix_rationale", ""))
 
-        if st.session_state.verification_result:
-            vr = st.session_state.verification_result
-            if vr["status"] == "VERIFIED_SUCCESS":
-                st.markdown("""
-                <div class="success-card">
-                    <h3>✅ Verification Succeeded: 100% Tests Pass with Patch!</h3>
-                    <p>The baseline test failed as expected, and the patched codebase passed all unit and regression test cases without side-effects.</p>
-                </div>
-                """, unsafe_allow_html=True)
-            
-            c_pre, c_post = st.columns(2)
-            with c_pre:
-                st.markdown("##### ❌ Pre-Patch Run (Original Buggy Code)")
-                st.error(f"Status: FAILED (Exit Code {vr['pre_patch']['exit_code']})")
-                with st.expander("View Pre-Patch Failure Log"):
-                    st.text(vr['pre_patch']['stdout'] + "\n" + vr['pre_patch']['stderr'])
+        st.markdown("### Fixed Source")
+        st.code(r.get("fixed_source", ""), language="python")
 
-            with c_post:
-                st.markdown("##### ✅ Post-Patch Run (IBM Bob Remediation)")
-                st.success(f"Status: PASSED (Exit Code {vr['post_patch']['exit_code']})")
-                with st.expander("View Post-Patch Verification Log"):
-                    st.text(vr['post_patch']['stdout'])
+    # ---- Tab 4: Test Results ----
+    with tabs[3]:
+        pre = r["pre_test_result"]
+        post = r["post_test_result"]
 
-        st.markdown("---")
-        st.markdown("#### 🧪 Synthesized Regression Test Suite")
-        st.markdown("Subagent `TestGenerator` automatically drafted these tests to prevent future regressions:")
-        st.code(st.session_state.rca_result["test_cases"], language="python")
-    else:
-        st.info("Run RCA in Tab 1 first.")
+        c1, c2 = st.columns(2)
+        with c1:
+            st.markdown("#### Pre-Patch (Bug Active)")
+            color = "🔴" if pre["failed"] > 0 else "🟢"
+            st.metric("Tests Passed", pre["passed"])
+            st.metric("Tests Failed", pre["failed"])
+            st.markdown(f"**Exit Code:** `{pre['exit_code']}` {color}")
+            with st.expander("pytest output"):
+                st.text(pre["stdout"])
 
+        with c2:
+            st.markdown("#### Post-Patch (Fix Applied)")
+            color = "🟢" if post["exit_code"] == 0 else "🔴"
+            st.metric("Tests Passed", post["passed"], delta=post["passed"] - pre["passed"])
+            st.metric("Tests Failed", post["failed"], delta=-(post["failed"]))
+            st.markdown(f"**Exit Code:** `{post['exit_code']}` {color}")
+            with st.expander("pytest output"):
+                st.text(post["stdout"])
 
-with tab5:
-    st.markdown("### Step 5: Comprehensive RCA Report & Audit Artifact")
-    if st.session_state.rca_result:
-        report_md = RCAReportGenerator.generate_markdown(
-            st.session_state.rca_result,
-            st.session_state.verification_result
+        st.markdown("### Generated Regression Tests")
+        st.code(r.get("regression_tests", ""), language="python")
+
+    # ---- Tab 5: Full Report ----
+    with tabs[4]:
+        report_md = r.get("report_markdown", "")
+        st.markdown(report_md)
+        st.divider()
+        st.download_button(
+            label="⬇️ Download Full Report (.md)",
+            data=report_md,
+            file_name=f"RCA_Report_{r['session_id']}.md",
+            mime="text/markdown",
         )
 
-        st.markdown(report_md)
-
-        col_d1, col_d2 = st.columns(2)
-        with col_d1:
-            st.download_button(
-                label="📥 Download Markdown Report",
-                data=report_md,
-                file_name="IBM_BOB_RCA_REPORT.md",
-                mime="text/markdown",
-                use_container_width=True
-            )
-        with col_d2:
-            if st.button("💾 Save to repository reports/ directory", use_container_width=True):
-                saved = RCAReportGenerator.save_report(report_md, BASE_DIR / "reports", "LATEST_RCA_REPORT.md")
-                st.success(f"Report saved to `{saved}`")
-    else:
-        st.info("Complete analysis to view the final report.")
+    st.divider()
+    if st.button("🔄 Start New Analysis"):
+        st.session_state.step = 1
+        st.session_state.result = None
+        st.rerun()

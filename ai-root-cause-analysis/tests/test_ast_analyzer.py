@@ -1,35 +1,53 @@
-"""
-Tests for AST Analyzer and CodebaseScanner.
-"""
-from pathlib import Path
-from rca_engine.ast_analyzer import CodebaseScanner, ASTAnalyzer, CodeSymbol, FileAnalysis
+﻿"""Tests for ASTAnalyzer."""
+import os, sys, pytest
+PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, PROJECT_ROOT)
+from rca_engine.ast_analyzer import ASTAnalyzer, SymbolNode
+SAMPLE_DIR = os.path.join(PROJECT_ROOT, "sample_targets", "ecommerce_checkout")
 
+def test_analyze_returns_list():
+    symbols = ASTAnalyzer().analyze(SAMPLE_DIR)
+    assert isinstance(symbols, list) and len(symbols) > 0
 
-def test_codebase_scanner_on_ecommerce(tmp_path):
-    target_dir = Path(__file__).parent.parent / "sample_targets" / "ecommerce_checkout"
-    scanner = CodebaseScanner(target_dir)
-    results = scanner.scan()
+def test_extracts_expected_symbols():
+    names = {s.name for s in ASTAnalyzer().analyze(SAMPLE_DIR)}
+    assert {"Cart","CartItem","calculate_discount","calculate_sales_tax","CheckoutService"} <= names
 
-    assert len(results) >= 4
-    assert any("discount.py" in k for k in results)
-    assert any("checkout.py" in k for k in results)
+def test_symbol_kinds():
+    by_name = {s.name: s for s in ASTAnalyzer().analyze(SAMPLE_DIR)}
+    assert by_name["Cart"].kind == "class"
+    assert by_name["CartItem"].kind == "class"
+    assert by_name["calculate_discount"].kind == "function"
+    assert by_name["calculate_sales_tax"].kind == "function"
 
-    discount_analysis = None
-    for k, v in results.items():
-        if "discount.py" in k:
-            discount_analysis = v
-            break
+def test_method_kind(tmp_path):
+    (tmp_path / "m.py").write_text("class Foo:\n    def bar(self): pass\n")
+    symbols = ASTAnalyzer().analyze(str(tmp_path))
+    assert any(s.name == "bar" and s.kind == "method" for s in symbols)
 
-    assert discount_analysis is not None
-    assert discount_analysis.language == "python"
-    assert any(s.name == "calculate_discount" for s in discount_analysis.symbols)
+def test_symbol_has_line_number():
+    for sym in ASTAnalyzer().analyze(SAMPLE_DIR):
+        assert sym.line_number >= 1
 
+def test_symbol_has_source_snippet():
+    for sym in ASTAnalyzer().analyze(SAMPLE_DIR):
+        assert len(sym.source_snippet) > 0
 
-def test_ast_analyzer_compatibility():
-    target_dir = Path(__file__).parent.parent / "sample_targets" / "ecommerce_checkout"
-    analyzer = ASTAnalyzer()
-    symbols = analyzer.analyze(str(target_dir))
+def test_skips_hidden_dirs(tmp_path):
+    h = tmp_path / ".hidden"; h.mkdir()
+    (h / "s.py").write_text("def hidden_fn(): pass")
+    (tmp_path / "v.py").write_text("def visible_fn(): pass")
+    names = {s.name for s in ASTAnalyzer().analyze(str(tmp_path))}
+    assert "visible_fn" in names and "hidden_fn" not in names
 
-    assert len(symbols) > 0
-    sym_names = [s.name for s in symbols]
-    assert "calculate_discount" in sym_names
+def test_skips_pycache(tmp_path):
+    c = tmp_path / "__pycache__"; c.mkdir()
+    (c / "x.py").write_text("def cached_fn(): pass")
+    assert all(s.name != "cached_fn" for s in ASTAnalyzer().analyze(str(tmp_path)))
+
+def test_syntax_error_skipped(tmp_path):
+    (tmp_path / "bad.py").write_text("def broken(:\n    pass\n")
+    (tmp_path / "good.py").write_text("def good_fn(): pass\n")
+    names = {s.name for s in ASTAnalyzer().analyze(str(tmp_path))}
+    assert "good_fn" in names

@@ -15,27 +15,42 @@ from pathlib import Path
 from typing import Optional
 
 
+class _BoolInt(int):
+    """Integer that evaluates to truthy in boolean context only when tests passed and 0 failures."""
+    failed: int = 0
+
+    def __new__(cls, val: int, failed: int = 0):
+        obj = super().__new__(cls, val)
+        obj.failed = failed
+        return obj
+
+    def __bool__(self) -> bool:
+        return self > 0 and self.failed == 0
+
+
 @dataclass
-class TestRunOutput:
-    """Detailed output and telemetry from a single test suite execution."""
-    passed: bool
+class PytestRunResult:
+    """Structured summary of a single pytest run."""
+    passed: _BoolInt | int
+    failed: int
+    errors: int
     exit_code: int
     stdout: str
+    duration_seconds: float
     stderr: str = ""
-    duration_seconds: float = 0.0
 
 
-# Backward compatibility
-TestRunResult = TestRunOutput
-PytestRunResult = TestRunOutput
+# Backward compatibility aliases
+TestRunOutput = PytestRunResult
+TestRunResult = PytestRunResult
 
 
 @dataclass
 class VerificationSummary:
     """Summary of sandbox verification across pre-patch and post-patch states."""
     status: str             # "VERIFIED_SUCCESS" | "VERIFIED_FAILURE"
-    pre_patch: TestRunOutput
-    post_patch: TestRunOutput
+    pre_patch: PytestRunResult
+    post_patch: PytestRunResult
     duration_total: float
     file_modified: str
     patch_applied: bool
@@ -46,15 +61,72 @@ VerificationReport = VerificationSummary
 
 class VerificationEngine:
     """
-    Executes automated tests in isolated child processes to evaluate
-    baseline failure and verify post-fix success. Always reverts code
-    after test execution to ensure sandbox immutability.
+    Applies fixes to files and verifies correctness with pytest in a sandbox.
     """
 
     def __init__(self, target_dir: str | Path = ".") -> None:
         self.target_dir = Path(target_dir).resolve()
 
-    def _execute_command(self, command: str) -> TestRunOutput:
+    def run_baseline(self, test_dir: str) -> PytestRunResult:
+        """Run pytest against test_dir without modifying any files."""
+        return self._run_pytest(test_dir)
+
+    def apply_and_verify(
+        self,
+        target_file: str,
+        fixed_source: str,
+        test_dir: str,
+    ) -> PytestRunResult:
+        """Write fixed_source to target_file and run pytest."""
+        with open(target_file, "w", encoding="utf-8") as fh:
+            fh.write(fixed_source)
+        return self._run_pytest(test_dir)
+
+    def revert(self, target_file: str, original_source: str) -> None:
+        """Restore target_file to its original content."""
+        with open(target_file, "w", encoding="utf-8") as fh:
+            fh.write(original_source)
+
+    def _run_pytest(self, test_dir: str) -> PytestRunResult:
+        """Execute pytest and parse its output."""
+        start = time.time()
+        result = subprocess.run(
+            [sys.executable, "-m", "pytest", test_dir, "-v", "--tb=short", "--no-header"],
+            capture_output=True,
+            text=True,
+        )
+        duration = round(time.time() - start, 2)
+        combined_output = result.stdout + (result.stderr or "")
+        p, f, err = self._parse_summary(combined_output)
+        return PytestRunResult(
+            passed=_BoolInt(p, failed=f + err),
+            failed=f,
+            errors=err,
+            exit_code=result.returncode,
+            stdout=combined_output,
+            stderr=result.stderr or "",
+            duration_seconds=duration,
+        )
+
+    def _parse_summary(self, output: str) -> tuple[int, int, int]:
+        """
+        Parse the pytest summary line for pass/fail/error counts.
+        """
+        passed = errors = failed = 0
+        summary_pattern = re.compile(r"(\d+)\s+(passed|failed|error)", re.IGNORECASE)
+        tail = "\n".join(output.splitlines()[-10:])
+        for m in summary_pattern.finditer(tail):
+            count = int(m.group(1))
+            label = m.group(2).lower()
+            if label == "passed":
+                passed = count
+            elif label == "failed":
+                failed = count
+            elif label == "error":
+                errors = count
+        return passed, failed, errors
+
+    def _execute_command(self, command: str) -> PytestRunResult:
         start = time.time()
         cmd = command
         if cmd.startswith("python "):
@@ -71,24 +143,32 @@ class VerificationEngine:
                 timeout=30,
             )
             elapsed = round(time.time() - start, 2)
-            return TestRunOutput(
-                passed=(res.returncode == 0),
+            combined = res.stdout + (res.stderr or "")
+            p, f, err = self._parse_summary(combined)
+            return PytestRunResult(
+                passed=_BoolInt(p, failed=f + err),
+                failed=f,
+                errors=err,
                 exit_code=res.returncode,
                 stdout=res.stdout,
-                stderr=res.stderr,
+                stderr=res.stderr or "",
                 duration_seconds=elapsed,
             )
         except subprocess.TimeoutExpired:
-            return TestRunOutput(
-                passed=False,
+            return PytestRunResult(
+                passed=_BoolInt(0, failed=1),
+                failed=1,
+                errors=1,
                 exit_code=-1,
                 stdout="",
                 stderr="Execution timed out after 30 seconds.",
                 duration_seconds=30.0,
             )
         except Exception as e:
-            return TestRunOutput(
-                passed=False,
+            return PytestRunResult(
+                passed=_BoolInt(0, failed=1),
+                failed=1,
+                errors=1,
                 exit_code=-1,
                 stdout="",
                 stderr=f"Execution error: {e}",
@@ -113,49 +193,41 @@ class VerificationEngine:
         if target_file.exists():
             original_content = target_file.read_text(encoding="utf-8")
 
-        # 1. Run baseline (pre-patch)
+        # 1. Baseline test
         pre_patch = self._execute_command(test_command)
 
         # 2. Apply patch
         patch_applied = False
-        post_patch = TestRunOutput(passed=False, exit_code=1, stdout="", stderr="Patch not applied", duration_seconds=0.0)
+        post_patch = PytestRunResult(
+            passed=_BoolInt(0, failed=1), failed=1, errors=0, exit_code=1,
+            stdout="", stderr="Patch not applied", duration_seconds=0.0
+        )
 
         try:
             if target_file.exists():
                 target_file.write_text(fixed_code, encoding="utf-8")
                 patch_applied = True
 
-            # 3. Run post-patch verification
+            # 3. Post-patch verification
             post_patch = self._execute_command(test_command)
         finally:
-            # 4. Revert to maintain repository clean state
+            # 4. Revert
             if original_content and target_file.exists():
                 target_file.write_text(original_content, encoding="utf-8")
 
         total_duration = round(time.time() - start_total, 2)
+        status = "VERIFIED_SUCCESS" if post_patch.exit_code == 0 else "VERIFIED_FAILURE"
 
-        if post_patch.passed:
-            status = "VERIFIED_SUCCESS"
-        else:
-            status = "VERIFIED_FAILURE"
+        try:
+            mod_str = str(target_file.relative_to(self.target_dir))
+        except ValueError:
+            mod_str = str(target_file)
 
         return VerificationSummary(
             status=status,
             pre_patch=pre_patch,
             post_patch=post_patch,
             duration_total=total_duration,
-            file_modified=str(target_file.relative_to(self.target_dir)) if target_file.exists() else target_file_rel,
+            file_modified=mod_str,
             patch_applied=patch_applied,
         )
-
-    # Compatibility methods
-    def run_baseline(self, test_dir: str) -> TestRunOutput:
-        return self._execute_command(f'"{sys.executable}" -m pytest "{test_dir}"')
-
-    def apply_and_verify(self, target_file: str, fixed_source: str, test_dir: str) -> TestRunOutput:
-        res = self.verify_patch(target_file, fixed_source, f'"{sys.executable}" -m pytest "{test_dir}"')
-        return res.post_patch
-
-    def revert(self, target_file: str, original_source: str) -> None:
-        Path(target_file).write_text(original_source, encoding="utf-8")
-

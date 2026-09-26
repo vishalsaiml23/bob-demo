@@ -1,186 +1,207 @@
-"""
-FastAPI Backend Server for AI-Powered Root Cause Analysis (IBM Bob 2.0).
-Provides REST API endpoints for repository scanning, agent orchestration,
-patch synthesis, sandbox verification, and report export.
-"""
+﻿"""
+FastAPI Backend for AI-Powered Root Cause Analysis.
 
+Exposes two endpoints:
+  GET  /health   - liveness check
+  POST /analyze  - full RCA pipeline
+"""
 from __future__ import annotations
-import os
-from pathlib import Path
-from typing import Dict, Any, Optional, List
-from fastapi import FastAPI, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
 
-from rca_engine.ast_analyzer import CodebaseScanner
-from rca_engine.bob_agent import BobAgentCoordinator
+import os
+import sys
+import time
+from typing import Dict, List, Optional
+
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel
+
+# Ensure the project root is on the path so rca_engine imports work
+PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, PROJECT_ROOT)
+
+from rca_engine.ast_analyzer import ASTAnalyzer
+from rca_engine.dependency_graph import DependencyGraph
+from rca_engine.bob_agent import BobAgent, RCAResult, FixProposal
 from rca_engine.verification_engine import VerificationEngine
-from rca_engine.report_generator import RCAReportGenerator
+from rca_engine.report_generator import ReportGenerator
 
 app = FastAPI(
-    title="AI-Powered Root Cause Analysis API",
-    description="Backend orchestration service for IBM Bob 2.0 autonomous agent RCA workflow.",
-    version="2.0.0"
+    title="AI-Powered RCA API",
+    description="Root Cause Analysis powered by IBM Bob 2.0 + GPT-4o",
+    version="1.0.0",
 )
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
 
-BASE_DIR = Path(__file__).parent.parent.resolve()
-
-
-class ScanRequest(BaseModel):
-    repo_path: Optional[str] = Field(default=None, description="Absolute or relative path to target repository")
-
+# ---------------------------------------------------------------------------
+# Request / Response models
+# ---------------------------------------------------------------------------
 
 class AnalyzeRequest(BaseModel):
-    repo_path: Optional[str] = None
-    bug_report: str = Field(..., description="Description of the bug or issue")
-    stack_trace: Optional[str] = Field(default=None, description="Optional stack trace or error log")
+    repo_path: str
+    bug_description: str
 
 
-class VerifyRequest(BaseModel):
-    repo_path: Optional[str] = None
-    target_file_rel: str = Field(..., description="Target file path relative to repo root")
-    fixed_code: str = Field(..., description="Proposed replacement code")
-    test_command: str = Field(..., description="Command to execute test suite (e.g. pytest)")
+class TestResultModel(BaseModel):
+    passed: int
+    failed: int
+    errors: int
+    exit_code: int
+    stdout: str
+    duration_seconds: float
 
 
-class ReportRequest(BaseModel):
-    rca_payload: Dict[str, Any]
-    verification: Optional[Dict[str, Any]] = None
-    filename: Optional[str] = "RCA_REPORT.md"
+class AnalyzeResponse(BaseModel):
+    session_id: str
+    culprit_file: str
+    culprit_symbol: str
+    culprit_line: int
+    confidence_score: int
+    root_cause_explanation: str
+    propagation_steps: List[str]
+    symptom_class: str
+    diff_patch: str
+    fixed_source: str
+    fix_rationale: str
+    pre_test_result: TestResultModel
+    post_test_result: TestResultModel
+    regression_tests: str
+    report_markdown: str
+    duration_seconds: float
 
+
+# ---------------------------------------------------------------------------
+# Endpoints
+# ---------------------------------------------------------------------------
 
 @app.get("/health")
-def health_check():
-    return {
-        "status": "healthy",
-        "service": "AI-Powered RCA Backend",
-        "agent_core": "IBM Bob 2.0",
-        "version": "2.0.0"
-    }
+def health():
+    return {"status": "ok"}
 
 
-@app.get("/api/scenarios")
-def get_sample_scenarios():
-    return [
-        {
-            "id": "ecommerce-discount-bug",
-            "name": "E-Commerce Checkout: Invalid Discount Value & Negative Subtotal Crash",
-            "repo_path": str(BASE_DIR / "sample_targets" / "ecommerce_checkout"),
-            "language": "Python",
-            "bug_report": "Customers checking out with both a percentage coupon (e.g. SAVE20) and a flat loyalty voucher (e.g. GIFT50) experience a 500 error at checkout. The order total calculates as negative, causing the tax calculation service to throw a ValueError.",
-            "stack_trace": (
-                "Traceback (most recent call last):\n"
-                '  File "checkout.py", line 40, in process_checkout\n'
-                "    tax_amount = calculate_sales_tax(taxable_subtotal)\n"
-                '  File "tax.py", line 13, in calculate_sales_tax\n'
-                "    raise ValueError(f'Taxable subtotal cannot be negative: received ${taxable_amount:.2f}')\n"
-                "ValueError: Taxable subtotal cannot be negative: received $-2.00. Ensure upstream discount calculations do not exceed order total."
-            ),
-            "test_command": "python -m pytest test_checkout.py",
-            "expected_culprit": "sample_targets/ecommerce_checkout/discount.py"
-        }
-    ]
+@app.post("/analyze", response_model=AnalyzeResponse)
+def analyze(request: AnalyzeRequest):
+    """
+    Run the full RCA pipeline:
+      1. AST analysis
+      2. Dependency graph
+      3. LLM root cause identification (GPT-4o)
+      4. LLM fix generation
+      5. pytest baseline (pre-fix)
+      6. pytest verification (post-fix)
+      7. LLM regression test generation
+      8. Report assembly
+    """
+    t0 = time.time()
+    session_id = f"bob-rca-{int(t0)}"
 
+    # Check API key early to give a clear error
+    if not os.environ.get("OPENAI_API_KEY"):
+        raise HTTPException(
+            status_code=503,
+            detail="OPENAI_API_KEY environment variable is not set. "
+                   "Set it before starting the backend.",
+        )
 
-@app.post("/api/scan")
-def scan_repository(req: ScanRequest):
-    target = Path(req.repo_path) if req.repo_path else BASE_DIR / "sample_targets" / "ecommerce_checkout"
-    if not target.exists():
-        raise HTTPException(status_code=404, detail=f"Directory not found: {target}")
+    repo_path = os.path.abspath(request.repo_path)
+    if not os.path.isdir(repo_path):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Repository path does not exist: {repo_path}",
+        )
 
-    scanner = CodebaseScanner(target)
-    analyses = scanner.scan()
-    file_list = [
-        {
-            "path": k,
-            "language": v.language,
-            "line_count": v.line_count,
-            "symbols_count": len(v.symbols),
-            "symbols": [s.name for s in v.symbols]
-        }
-        for k, v in analyses.items()
-    ]
-    return {
-        "repo_path": str(target),
-        "total_files": len(analyses),
-        "files": file_list
-    }
+    # --- 1. AST analysis ---
+    analyzer = ASTAnalyzer()
+    symbols = analyzer.analyze(repo_path)
+    if not symbols:
+        raise HTTPException(status_code=400, detail="No Python symbols found in the given path.")
 
+    # --- 2. Dependency graph ---
+    graph = DependencyGraph()
+    graph.build(symbols, repo_path)
+    graph_dict = graph.get_graph_dict()
+    source_files = graph.get_source_files()
 
-@app.post("/api/analyze")
-def analyze_root_cause(req: AnalyzeRequest):
-    target = Path(req.repo_path) if req.repo_path else BASE_DIR / "sample_targets" / "ecommerce_checkout"
-    if not target.exists():
-        raise HTTPException(status_code=404, detail=f"Directory not found: {target}")
+    # --- 3. Root cause analysis ---
+    agent = BobAgent()
+    rca_result = agent.analyze_root_cause(graph_dict, request.bug_description, source_files)
 
-    scanner = CodebaseScanner(target)
-    analyses = scanner.scan()
+    # --- 4. Fix generation ---
+    culprit_source = source_files.get(rca_result.culprit_file, "")
+    if not culprit_source:
+        # Try to find by basename
+        for path, src in source_files.items():
+            if rca_result.culprit_file in path:
+                culprit_source = src
+                rca_result.culprit_file = path
+                break
 
-    if not analyses:
-        raise HTTPException(status_code=400, detail="No source files found in target directory.")
+    fix_proposal = agent.generate_fix(rca_result, culprit_source)
 
-    coordinator = BobAgentCoordinator(str(target))
-    coordinator.initialize_with_analyses(analyses)
+    # --- 5. Baseline pytest run ---
+    engine = VerificationEngine()
+    baseline = engine.run_baseline(repo_path)
 
-    rca_result = coordinator.run_full_rca(req.bug_report, req.stack_trace)
-    return rca_result
+    # --- 6. Apply fix and verify ---
+    culprit_full_path = os.path.join(repo_path, rca_result.culprit_file)
+    if not os.path.exists(culprit_full_path):
+        # try searching
+        for root, _, files in os.walk(repo_path):
+            for f in files:
+                if rca_result.culprit_file in f or f in rca_result.culprit_file:
+                    culprit_full_path = os.path.join(root, f)
+                    break
 
+    verified = engine.apply_and_verify(culprit_full_path, fix_proposal.fixed_source, repo_path)
 
-@app.post("/api/verify")
-def verify_patch(req: VerifyRequest):
-    target = Path(req.repo_path) if req.repo_path else BASE_DIR
-    verifier = VerificationEngine(target)
+    # Revert after verification (keep the file in original buggy state for demo repeatability)
+    engine.revert(culprit_full_path, culprit_source)
 
-    summary = verifier.verify_patch(
-        target_file_rel=req.target_file_rel,
-        fixed_code=req.fixed_code,
-        test_command=req.test_command
+    # --- 7. Regression tests ---
+    regression_tests = agent.generate_regression_tests(rca_result, fix_proposal)
+
+    # --- 8. Report ---
+    reporter = ReportGenerator()
+    report_markdown = reporter.generate(
+        rca_result=rca_result,
+        fix_proposal=fix_proposal,
+        baseline_result=baseline,
+        verified_result=verified,
+        regression_tests_source=regression_tests,
+        graph_dict=graph_dict,
+        session_id=session_id,
     )
 
-    return {
-        "status": summary.status,
-        "duration_total": summary.duration_total,
-        "file_modified": summary.file_modified,
-        "patch_applied": summary.patch_applied,
-        "pre_patch": {
-            "passed": summary.pre_patch.passed,
-            "exit_code": summary.pre_patch.exit_code,
-            "stdout": summary.pre_patch.stdout,
-            "stderr": summary.pre_patch.stderr,
-            "duration_seconds": summary.pre_patch.duration_seconds
-        },
-        "post_patch": {
-            "passed": summary.post_patch.passed,
-            "exit_code": summary.post_patch.exit_code,
-            "stdout": summary.post_patch.stdout,
-            "stderr": summary.post_patch.stderr,
-            "duration_seconds": summary.post_patch.duration_seconds
-        }
-    }
+    # Save the report
+    reports_dir = os.path.join(PROJECT_ROOT, "reports")
+    os.makedirs(reports_dir, exist_ok=True)
+    reporter.save(report_markdown, os.path.join(reports_dir, f"RCA_{session_id}.md"))
 
+    total_duration = round(time.time() - t0, 1)
 
-@app.post("/api/export-report")
-def export_report(req: ReportRequest):
-    md_content = RCAReportGenerator.generate_markdown(req.rca_payload, req.verification)
-    reports_dir = BASE_DIR / "reports"
-    saved_path = RCAReportGenerator.save_report(md_content, reports_dir, req.filename or "RCA_REPORT.md")
-
-    return {
-        "message": "Report generated and saved successfully",
-        "saved_path": str(saved_path),
-        "content_length": len(md_content),
-        "markdown": md_content
-    }
-
-
-if __name__ == "__main__":
-    import uvicorn
-    uvicorn.run(app, host="127.0.0.1", port=8000)
+    return AnalyzeResponse(
+        session_id=session_id,
+        culprit_file=rca_result.culprit_file,
+        culprit_symbol=rca_result.culprit_symbol,
+        culprit_line=rca_result.culprit_line,
+        confidence_score=rca_result.confidence_score,
+        root_cause_explanation=rca_result.root_cause_explanation,
+        propagation_steps=rca_result.propagation_steps,
+        symptom_class=rca_result.symptom_class,
+        diff_patch=fix_proposal.diff_patch,
+        fixed_source=fix_proposal.fixed_source,
+        fix_rationale=fix_proposal.rationale,
+        pre_test_result=TestResultModel(
+            passed=baseline.passed, failed=baseline.failed, errors=baseline.errors,
+            exit_code=baseline.exit_code, stdout=baseline.stdout,
+            duration_seconds=baseline.duration_seconds,
+        ),
+        post_test_result=TestResultModel(
+            passed=verified.passed, failed=verified.failed, errors=verified.errors,
+            exit_code=verified.exit_code, stdout=verified.stdout,
+            duration_seconds=verified.duration_seconds,
+        ),
+        regression_tests=regression_tests,
+        report_markdown=report_markdown,
+        duration_seconds=total_duration,
+    )
