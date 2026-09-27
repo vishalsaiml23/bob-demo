@@ -1,4 +1,4 @@
-﻿"""RCA Engine package."""
+"""RCA Engine package - exports the primary public API."""
 from .ast_analyzer import ASTAnalyzer, SymbolNode
 from .dependency_graph import DependencyGraph, GraphNode, GraphEdge
 from .bob_agent import BobAgent, RCAResult, FixProposal

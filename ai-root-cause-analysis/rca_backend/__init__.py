@@ -1,1 +1,1 @@
-﻿"""RCA Backend package."""
+"""RCA Backend package."""

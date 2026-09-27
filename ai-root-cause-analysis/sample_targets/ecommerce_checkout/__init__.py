@@ -1,6 +1,5 @@
 """
-E-Commerce Checkout Package
-Exposes the primary symbols for external use.
+E-Commerce Checkout Package - exposes primary symbols for external use.
 """
 from .cart import Cart, CartItem
 from .checkout import CheckoutService, CheckoutSummary

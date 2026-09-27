@@ -3,7 +3,7 @@ E-Commerce Cart Module
 Provides CartItem and Cart data models for the checkout pipeline.
 """
 from __future__ import annotations
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import List
 
 
@@ -17,7 +17,7 @@ class CartItem:
 
     @property
     def total(self) -> float:
-        """Line-item total (price × quantity)."""
+        """Line-item total (price x quantity)."""
         return round(self.price * self.quantity, 2)
 
 
