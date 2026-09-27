@@ -1,6 +1,6 @@
 """
 E-Commerce Checkout Module
-Orchestrates the checkout pipeline: cart -> discount -> tax -> summary.
+Orchestrates the checkout pipeline: cart → discount → tax → summary.
 """
 from __future__ import annotations
 from dataclasses import dataclass
@@ -28,6 +28,7 @@ class CheckoutSummary:
             f"  Discount:         -${self.discount_amount:>8.2f}",
             f"  Taxable subtotal:  ${self.taxable_subtotal:>8.2f}",
             f"  Tax (8%):          ${self.tax_amount:>8.2f}",
+            f"  ─────────────────────────────",
             f"  Total:             ${self.final_total:>8.2f}",
         ]
         return "\n".join(lines)
@@ -44,6 +45,21 @@ class CheckoutService:
     ) -> CheckoutSummary:
         """
         Run the full checkout calculation pipeline.
+
+        Steps:
+          1. Compute cart subtotal.
+          2. Apply discount (coupon + voucher).
+          3. Compute taxable subtotal (subtotal − discount).
+          4. Compute sales tax on taxable subtotal.
+          5. Compute final total.
+
+        Args:
+            cart:         Populated Cart object.
+            coupon_code:  Optional coupon code string.
+            voucher_code: Optional voucher code string.
+
+        Returns:
+            CheckoutSummary with all computed values.
 
         Raises:
             ValueError: If the cart is empty.

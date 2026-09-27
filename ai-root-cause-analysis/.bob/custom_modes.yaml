@@ -1,4 +1,4 @@
-customModes:
+﻿customModes:
   - slug: rca-analyst
     name: RCA Analyst
     roleDefinition: >-
@@ -19,7 +19,7 @@ customModes:
       - Never speculate. Read files before making claims.
       - Do not refactor unrelated code.
       - Do not add logging, comments, or tests unless asked.
-      - Keep fix diffs minimal - change only the defective lines.
+      - Keep fix diffs minimal: change only the defective line(s).
       - Always confirm your diagnosis before proposing a fix.
     whenToUse: >-
       Use when you need to trace the root cause of a bug, understand a fault

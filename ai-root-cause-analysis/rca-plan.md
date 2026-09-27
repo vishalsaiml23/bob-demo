@@ -20,7 +20,7 @@
 
 ## Sub-Task 1: Sample Target — E-Commerce Checkout Codebase
 
-**Status:** [x] done
+**Status:** [ ] pending
 
 ### Intent
 Implement the four Python modules that form the buggy e-commerce sample codebase. These are the files the RCA engine will analyze. They must be small (~50–100 lines each), realistic, and contain the known discount-clamp bug in `discount.py` exactly as described in the demo report.
@@ -52,7 +52,7 @@ Implement the four Python modules that form the buggy e-commerce sample codebase
 
 ## Sub-Task 2: AST Analyzer & Dependency Graph
 
-**Status:** [x] done
+**Status:** [ ] pending
 
 ### Intent
 Build the static analysis layer that parses Python source files, extracts symbols (classes, functions, methods), and constructs a dependency graph (import edges + call edges). This is the foundation that the RCA engine uses to identify how a bug propagates through the codebase.
@@ -80,7 +80,7 @@ Build the static analysis layer that parses Python source files, extracts symbol
 
 ## Sub-Task 3: Bob Agent (GPT-4o Orchestration)
 
-**Status:** [x] done
+**Status:** [ ] pending
 
 ### Intent
 Build the AI orchestration layer that takes the dependency graph and bug description, calls GPT-4o to identify the root cause, propose a fix, and generate regression tests. This is the "Bob 2.0 agent core" — implemented as a real LLM API integration using the `openai` Python SDK.
@@ -113,7 +113,7 @@ Build the AI orchestration layer that takes the dependency graph and bug descrip
 
 ## Sub-Task 4: Verification Engine
 
-**Status:** [x] done
+**Status:** [ ] pending
 
 ### Intent
 Build the module that applies a proposed fix to the target file, runs pytest against the affected directory, captures the output, then optionally reverts the file. This gives the system its measurable before/after test results.
@@ -142,7 +142,7 @@ Build the module that applies a proposed fix to the target file, runs pytest aga
 
 ## Sub-Task 5: Report Generator
 
-**Status:** [x] done
+**Status:** [ ] pending
 
 ### Intent
 Build the module that assembles all artifacts (RCA result, fix proposal, test results, regression tests) into the final markdown report, matching the structure of `reports/DEMO_RCA_REPORT.md`.
@@ -167,7 +167,7 @@ Build the module that assembles all artifacts (RCA result, fix proposal, test re
 
 ## Sub-Task 6: FastAPI Backend
 
-**Status:** [x] done
+**Status:** [ ] pending
 
 ### Intent
 Build the FastAPI application that orchestrates the full RCA pipeline as a REST API. The Streamlit frontend calls this backend. Using a REST boundary keeps the UI and the analysis engine independently runnable and testable.
@@ -194,7 +194,7 @@ Build the FastAPI application that orchestrates the full RCA pipeline as a REST 
 
 ## Sub-Task 7: Streamlit Frontend
 
-**Status:** [x] done
+**Status:** [ ] pending
 
 ### Intent
 Build the multi-step Streamlit wizard that guides a developer through the full RCA workflow with a clean, demo-ready UI.
@@ -224,7 +224,7 @@ Build the multi-step Streamlit wizard that guides a developer through the full R
 
 ## Sub-Task 8: Bob Custom Mode & Skill
 
-**Status:** [x] done
+**Status:** [ ] pending
 
 ### Intent
 Define the Bob custom mode and the `rca-analyzer` skill so that the project is self-contained as a Bob demo — developers opening this project in Bob get an RCA-specialized persona and a skill they can invoke directly from the Bob chat.
@@ -247,7 +247,7 @@ Define the Bob custom mode and the `rca-analyzer` skill so that the project is s
 
 ## Sub-Task 9: Documentation & Hackathon Artifacts
 
-**Status:** [x] done
+**Status:** [ ] pending
 
 ### Intent
 Write all missing documentation files that are required for the hackathon submission: README, demo script, and presentation slides. These are currently empty placeholder files.
@@ -270,7 +270,7 @@ Write all missing documentation files that are required for the hackathon submis
 
 ## Sub-Task 10: End-to-End Validation
 
-**Status:** [x] done
+**Status:** [ ] pending
 
 ### Intent
 Run the full system end-to-end against the sample target to verify the demo works reliably before the hackathon. Catch integration issues across all layers.
