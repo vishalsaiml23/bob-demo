@@ -147,14 +147,26 @@ elif st.session_state.step == 3:
                 timeout=180,
             )
             if response.status_code == 200:
-                st.session_state.result = response.json()
+                try:
+                    st.session_state.result = response.json()
+                except requests.exceptions.JSONDecodeError:
+                    detail = response.text.strip() or "Backend returned an empty or invalid response."
+                    st.error(f"Backend returned invalid JSON: {detail}")
+                    if st.button("← Back"):
+                        st.session_state.step = 2
+                        st.rerun()
+                    st.stop()
                 progress_bar.progress(1.0)
                 status_container.success("✅ Analysis complete!")
                 time.sleep(0.8)
                 st.session_state.step = 4
                 st.rerun()
             else:
-                detail = response.json().get("detail", response.text)
+                try:
+                    payload = response.json()
+                    detail = payload.get("detail", response.text)
+                except requests.exceptions.JSONDecodeError:
+                    detail = response.text.strip() or "No response body"
                 st.error(f"Backend error {response.status_code}: {detail}")
                 if st.button("← Back"):
                     st.session_state.step = 2
@@ -169,6 +181,11 @@ elif st.session_state.step == 3:
                 st.rerun()
         except requests.exceptions.Timeout:
             st.error("Request timed out. The analysis took too long. Try again.")
+            if st.button("← Back"):
+                st.session_state.step = 2
+                st.rerun()
+        except requests.exceptions.RequestException as exc:
+            st.error(f"Backend request failed: {exc}")
             if st.button("← Back"):
                 st.session_state.step = 2
                 st.rerun()
