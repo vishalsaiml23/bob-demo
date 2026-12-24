@@ -45,7 +45,7 @@ if "result" not in st.session_state:
 # Header
 # ---------------------------------------------------------------------------
 st.title("🔍 AI-Powered Root Cause Analysis")
-st.caption("Powered by IBM Bob 2.0 + GPT-4o · Hackathon Demo")
+
 
 # Progress bar
 step_labels = ["1 · Repository", "2 · Bug Description", "3 · Analysis", "4 · Results"]
